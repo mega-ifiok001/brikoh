@@ -26,6 +26,7 @@ import {
 } from "../components/ui";
 import ThemeSwitch from "../components/ThemeSwitch";
 import { useProductTour } from "../context/ProductTourContext";
+import MarketplacePayments from "./MarketplacePayments";
 
 const BUSINESS_TYPES = [
   "RETAIL",
@@ -56,13 +57,13 @@ const ACCENT_SWATCH = [
 export default function SettingsPage({ initialTab }: { initialTab?: string }) {
   const { refresh } = useAuth();
   const [tab, setTab] = useState(() =>
-    ["business", "storefront", "bank", "notifications", "display", "account", "plan"].includes(initialTab ?? "")
+    ["business", "storefront", "bank", "payments", "notifications", "display", "account", "plan"].includes(initialTab ?? "")
       ? initialTab!
       : "business"
   );
 
   useEffect(() => {
-    if (initialTab && ["business", "storefront", "bank", "notifications", "display", "account", "plan"].includes(initialTab)) {
+    if (initialTab && ["business", "storefront", "bank", "payments", "notifications", "display", "account", "plan"].includes(initialTab)) {
       setTab(initialTab);
     }
   }, [initialTab]);
@@ -79,6 +80,7 @@ export default function SettingsPage({ initialTab }: { initialTab?: string }) {
           { id: "business", label: "Business" },
           { id: "storefront", label: "Storefront" },
           { id: "bank", label: "Bank accounts" },
+          { id: "payments", label: "Online payments" },
           { id: "notifications", label: "Alerts" },
           { id: "display", label: "Display" },
           { id: "account", label: "Account & password" },
@@ -91,6 +93,7 @@ export default function SettingsPage({ initialTab }: { initialTab?: string }) {
       {tab === "business" && <BusinessTab onSaved={refresh} />}
       {tab === "storefront" && <StorefrontTab />}
       {tab === "bank" && <BankAccountsTab />}
+      {tab === "payments" && <MarketplacePayments />}
       {tab === "notifications" && <AlertsTab />}
       {tab === "display" && <DisplayTab />}
       {tab === "account" && <AccountTab />}
@@ -1444,4 +1447,4 @@ function PlanTab() {
 
       <p className="text-center text-xs text-ink-400">Caps only block new creates. Existing data is never deleted. Contact support to upgrade.</p>
     </div>
-  );}
+  );}

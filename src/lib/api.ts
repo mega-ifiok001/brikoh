@@ -238,7 +238,7 @@ export const api = {
   patch: (path: string, body?: any, headers?: Record<string, string>) => request(path, { method: "PATCH", body: body ?? {}, headers }),
   del: (path: string) => request(path, { method: "DELETE" }),
   publicGet: (path: string) => request(path, { method: "GET", auth: false }),
-  publicPost: (path: string, body?: any) => request(path, { method: "POST", body: body ?? {}, auth: false }),
+  publicPost: (path: string, body?: any, headers?: Record<string, string>) => request(path, { method: "POST", body: body ?? {}, auth: false, headers }),
 
   // Some dashboard routes are versioned a different way; probe a list of
   // candidates and stop at the first that isn't a 404/405.

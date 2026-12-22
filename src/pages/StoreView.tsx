@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { API_BASE, api } from "../lib/api";
 import { cls, fdt, fm, rawNum, titleCase } from "../lib/format";
@@ -125,6 +125,9 @@ interface StorefrontProduct {
   name: string;
   description: string | null;
   price: string;
+  shippingWeightKg?: string | number | null;
+  shipbubbleCategoryId?: number | null;
+  shipbubbleBoxSizeId?: number | null;
   discountPrice: string | null;
   coverImageUrl: string | null;
   images: string[];
@@ -145,6 +148,9 @@ interface DeliveryOption {
   isActive?: boolean;
   pickupLocationId?: string | null;
   pickupAddressText?: string | null;
+  pickupAddress?: string | null;
+  pickupInstructions?: string | null;
+  pickupHours?: string | null;
   pickupLocation?: { id: string; name: string; address: string } | null;
 }
 
@@ -188,6 +194,7 @@ interface StorefrontResponse {
    * May not exist on older backend deployments — read defensively.
    */
   deliveryOptions?: DeliveryOption[];
+  marketplaceCommission?: { feePayer: "CUSTOMER" | "MERCHANT"; rateBasisPoints: number };
 
   /*
    * IMPORTANT: these two may not exist on older backend deployments,
@@ -200,7 +207,7 @@ interface StorefrontResponse {
    * IMPORTANT:
    * This property may not exist on older backend deployments.
    */
-  availablePaymentMethods?: Array<"paystack" | "bank_transfer">;
+  availablePaymentMethods?: Array<"flutterwave" | "bank_transfer">;
 }
 
 interface StorefrontProductsResponse {
@@ -227,7 +234,7 @@ interface PublicOrderView {
     | "CANCELLED"
     | "REFUNDED"
     | "FAILED";
-  paymentProvider: "paystack" | "bank_transfer";
+  paymentProvider: "flutterwave" | "bank_transfer";
   paymentReference: string;
   bankDetails: BankDetails | null;
   fulfillmentStatus?: string | null;
@@ -243,7 +250,7 @@ interface PublicOrderView {
   } | null;
   fulfillmentHistory?: Array<{ id?: string; status?: string; note?: string | null; createdAt?: string; at?: string }>;
   fulfillmentStatusHistory?: Array<{ id?: string; status?: string; note?: string | null; createdAt?: string; at?: string }>;
-  delivery?: { optionName?: string | null; kind?: string | null; pickupAddressText?: string | null } | null;
+  delivery?: { optionName?: string | null; kind?: string | null; pickupAddressText?: string | null; address?: string | null; city?: string | null; state?: string | null; fee?: string | null } | null;
 }
 
 interface CartLine {
@@ -253,12 +260,16 @@ interface CartLine {
   name: string;
   variantName?: string;
   price: number;
+  originalPrice?: number;
+  shippingWeightKg?: number | null;
+  shipbubbleCategoryId?: number | null;
+  shipbubbleBoxSizeId?: number | null;
   qty: number;
   image?: string;
   stockStatus: "IN_STOCK" | "LOW_STOCK" | "OUT_OF_STOCK";
 }
 
-type PaymentMethod = "paystack" | "bank_transfer";
+type PaymentMethod = "flutterwave" | "bank_transfer";
 type TemplateSlug = "classic" | "modern" | "bold";
 
 const DEFAULT_CURRENCY = "NGN";
@@ -427,7 +438,7 @@ const TEMPLATE_TOKENS: Record<
  * 2. availablePaymentMethods does not exist
  *    -> older backend contract/deployment.
  *
- * In case #2 we keep Paystack visible because Paystack is the
+ * In case #2 we keep Flutterwave visible because Flutterwave is the
  * established Brikoh online checkout provider.
  *
  * The backend remains the final authority when checkout runs.
@@ -443,12 +454,12 @@ function normalizePaymentMethods(response: any): PaymentMethod[] {
     if (!Array.isArray(source.availablePaymentMethods)) return [];
     return source.availablePaymentMethods.filter(
       (method: any): method is PaymentMethod =>
-        method === "paystack" || method === "bank_transfer"
+        method === "flutterwave" || method === "bank_transfer"
     );
   }
 
-  // Backwards compatibility: expose Paystack instead of silently hiding checkout.
-  return ["paystack"];
+  // Backwards compatibility: expose Flutterwave instead of silently hiding checkout.
+  return [];
 }
 
 function checkoutErrorMessage(e: any): string {
@@ -464,10 +475,25 @@ function checkoutErrorMessage(e: any): string {
     INSUFFICIENT_STOCK: "One of your items just sold out — check your basket and try again.",
     DISCOUNT_UNAVAILABLE: "That discount code isn't active right now.",
     DISCOUNT_NOT_FOUND: "That discount code doesn't exist for this store.",
-    PAYMENT_NOT_CONFIGURED: "This store hasn't configured Paystack payments yet.",
+    PAYMENT_NOT_CONFIGURED: "This store hasn't configured Flutterwave payments yet.",
     PAYMENT_PROVIDER_ERROR: "Payment couldn't be started — please try again.",
+    MERCHANT_PAYMENT_ACCOUNT_REQUIRED: "The seller needs to complete bank setup before accepting online payments.",
+    MARKETPLACE_PAYMENTS_DISABLED: "Online payments are temporarily unavailable.",
+    IDEMPOTENCY_KEY_REQUIRED: "The payment attempt could not be identified. Please try again.",
+    SHIPBUBBLE_ADDRESS_VALIDATION_UNAVAILABLE: "Address validation is temporarily unavailable. Try again or choose manual delivery or pickup.",
     BANK_ACCOUNT_NOT_CONFIGURED: "This store hasn't configured bank-transfer payments yet.",
     INVALID_PAYMENT_METHOD: "This payment method isn't available for this store.",
+    SHIPBUBBLE_PICKUP_ADDRESS_INVALID: "The seller needs to correct the store's Main Branch pickup address. Choose manual delivery or pickup for now.",
+    SHIPBUBBLE_CUSTOMER_ADDRESS_INVALID: "Check the delivery street, city, state and phone, then update the address to request rates again.",
+    SHIPBUBBLE_NO_RATES: "No Shipbubble couriers are available for this route. Choose manual delivery or pickup.",
+    SHIPPING_WEIGHT_REQUIRED: "Live courier rates aren't available because a product is missing its shipping weight. Choose manual delivery or pickup.",
+    SHIPBUBBLE_PRODUCT_DETAILS_REQUIRED: "Live courier rates aren't available because a product is missing its Shipbubble details. Choose manual delivery or pickup.",
+    SHIPBUBBLE_MIXED_CATEGORIES: "This cart contains different Shipbubble categories. Choose manual delivery or pickup.",
+    SHIPBUBBLE_UNAVAILABLE: "Shipbubble is temporarily unavailable. Choose manual delivery or pickup, or try again later.",
+    SHIPBUBBLE_RATES_FAILED: "Shipbubble couldn't return rates for this route. Choose manual delivery or pickup, or try again later.",
+    SHIPBUBBLE_QUOTE_EXPIRED: "These courier prices expired. Fresh rates are loading; choose a courier again.",
+    SHIPBUBBLE_QUOTE_MISMATCH: "The cart or delivery details changed. Fresh rates are loading; choose a courier again.",
+    SHIPBUBBLE_RATE_NOT_FOUND: "That courier price is no longer available. Fresh rates are loading; choose a courier again.",
     ORDER_ALREADY_PAID: "This order has already been paid.",
     ORDER_NOT_PENDING: "This order can no longer be marked as awaiting payment.",
     ORDER_NOT_FOUND: "We couldn't find that order.",
@@ -737,11 +763,18 @@ export default function StoreView() {
   }>({});
 
   const [availablePaymentMethods, setAvailablePaymentMethods] = useState<PaymentMethod[]>([]);
+  const [commission, setCommission] = useState<StorefrontResponse["marketplaceCommission"]>();
+  const paymentAttempt = useRef<{ payload: string; key: string } | null>(null);
   const [deliveryOptions, setDeliveryOptions] = useState<DeliveryOption[]>([]);
   const [deliveryOptionId, setDeliveryOptionId] = useState<string>("");
   const [shipbubbleQuote, setShipbubbleQuote] = useState<any | null>(null);
   const [shipbubbleChoice, setShipbubbleChoice] = useState<any | null>(null);
+  const [shipbubbleUnavailable, setShipbubbleUnavailable] = useState(false);
+  const [shipbubblePickupAddressInvalid, setShipbubblePickupAddressInvalid] = useState(false);
+  const [shipbubbleQuoteCleared, setShipbubbleQuoteCleared] = useState(false);
+  const [shipbubbleRateError, setShipbubbleRateError] = useState("");
   const [ratesBusy, setRatesBusy] = useState(false);
+  const shipbubbleRateRequestId = useRef(0);
 
   const [loading, setLoading] = useState(true);
   const [productsLoading, setProductsLoading] = useState(false);
@@ -770,7 +803,7 @@ export default function StoreView() {
     phone: "",
     instructions: "",
   });
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("paystack");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("flutterwave");
   const [checkingOut, setCheckingOut] = useState(false);
 
   const [result, setResult] = useState<{
@@ -782,12 +815,28 @@ export default function StoreView() {
     redirectUrl: string | null;
     bankDetails: BankDetails | null;
     status: string;
+    brikohFee?: string;
+    brikohFeePayer?: string | null;
+    discountAmount?: string;
+    deliveryFee?: string;
   } | null>(null);
 
   const [orderView, setOrderView] = useState<PublicOrderView | null>(null);
   const [loadingOrder, setLoadingOrder] = useState(false);
   const [markingPaid, setMarkingPaid] = useState(false);
   const [err, setErr] = useState("");
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(`brikoh.checkout.${subdomain}`);
+      if (!saved) return;
+      const receipt = JSON.parse(saved);
+      if (receipt.orderId && receipt.provider === "flutterwave") {
+        setResult(receipt);
+        setCartOpen(true);
+      }
+    } catch { /* Storage may be unavailable. */ }
+  }, [subdomain]);
 
   /* ------------------------------------------------------------ Load storefront */
 
@@ -831,21 +880,22 @@ export default function StoreView() {
 
       setCampaign(res.campaign ?? null);
 
-      // Do NOT do `Array.isArray(...) ? ... : []` — that hides Paystack
+      // Do NOT do `Array.isArray(...) ? ... : []` — that hides Flutterwave
       // whenever an older backend doesn't yet return the new field.
       const methods = normalizePaymentMethods(rawResponse);
       setAvailablePaymentMethods(methods);
+      setCommission(res.marketplaceCommission);
 
       // Fulfilment options — defensive: absent on older deployments.
       setDeliveryOptions(Array.isArray(res?.deliveryOptions) ? res.deliveryOptions : []);
       setDeliveryOptionId("");
 
-      if (methods.includes("paystack")) {
-        setPaymentMethod("paystack");
+      if (methods.includes("flutterwave")) {
+        setPaymentMethod("flutterwave");
       } else if (methods.includes("bank_transfer")) {
         setPaymentMethod("bank_transfer");
       } else {
-        setPaymentMethod("paystack");
+        setPaymentMethod("flutterwave");
       }
     } finally {
       setLoading(false);
@@ -945,6 +995,95 @@ export default function StoreView() {
     loadProducts();
   }, [loadStorefront, loadCategories, loadProducts]);
 
+  useEffect(() => {
+    if (shipbubbleQuote) setShipbubbleQuoteCleared(true);
+    setShipbubbleQuote(null);
+    setShipbubbleChoice(null);
+    if (!shipbubblePickupAddressInvalid) {
+      setShipbubbleUnavailable(false);
+      setShipbubbleRateError("");
+    }
+  }, [cart, addr.address, addr.city, addr.state, addr.phone, addr.instructions, customer.name, customer.email, customer.phone, shipbubblePickupAddressInvalid]);
+
+  useEffect(() => {
+    if (!shipbubbleQuote?.expiresAt) return;
+    const delay = Date.parse(shipbubbleQuote.expiresAt) - Date.now();
+    if (!Number.isFinite(delay)) return;
+    const timer = window.setTimeout(() => {
+      setShipbubbleQuote(null);
+      setShipbubbleChoice(null);
+      setShipbubbleQuoteCleared(true);
+    }, Math.max(0, delay));
+    return () => window.clearTimeout(timer);
+  }, [shipbubbleQuote]);
+
+  // Fetch live courier prices automatically once the buyer has selected
+  // Shipbubble and completed the required customer and delivery fields.
+  // Debouncing avoids a request on every keystroke; request IDs ignore stale
+  // responses when the cart or destination changes while a request is running.
+  useEffect(() => {
+    const option = deliveryOptions.find((item) => item.id === deliveryOptionId);
+    const requestId = ++shipbubbleRateRequestId.current;
+    if (!option || option.provider !== "SHIPBUBBLE" || shipbubbleUnavailable) return;
+    if (shipbubbleQuote?.quoteId && (!shipbubbleQuote.expiresAt || Date.parse(shipbubbleQuote.expiresAt) > Date.now())) return;
+    const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email.trim());
+    if (!customer.name.trim() || !validEmail || !cart.length || !addr.address.trim() || !addr.city.trim() || !addr.state.trim() || !addr.phone.trim()) return;
+
+    const timeout = window.setTimeout(async () => {
+      setRatesBusy(true);
+      setErr("");
+      setShipbubbleRateError("");
+      try {
+        const response: any = await api.publicPost(`/api/public/checkout/${encodeURIComponent(subdomain)}/shipping-rates`, {
+          customer: { name: customer.name.trim(), email: customer.email.trim(), ...(customer.phone.trim() ? { phone: customer.phone.trim() } : {}) },
+          items: cart.map((line) => ({ productId: line.productId, ...(line.variantId ? { variantId: line.variantId } : {}), quantity: line.qty })),
+          deliveryOptionId: option.id,
+          deliveryAddress: addr.address.trim(),
+          deliveryCity: addr.city.trim(),
+          deliveryState: addr.state.trim(),
+          deliveryPhone: addr.phone.trim(),
+          ...(addr.instructions.trim() ? { deliveryInstructions: addr.instructions.trim() } : {}),
+        });
+        if (shipbubbleRateRequestId.current !== requestId) return;
+        const quote = response?.data || response;
+        setShipbubbleQuote(quote);
+        setShipbubbleQuoteCleared(false);
+        if (!quote?.quoteId || !Array.isArray(quote?.options) || quote.options.length === 0) {
+          setShipbubbleRateError("No courier services are available for this address. Choose manual delivery or pickup if available.");
+        }
+      } catch (e: any) {
+        if (shipbubbleRateRequestId.current !== requestId) return;
+        const errorCode = e?.code || e?.body?.error?.code;
+        const messages: Record<string, string> = {
+          SHIPBUBBLE_PICKUP_ADDRESS_INVALID: "Shipbubble couldn't validate the seller's Main Branch pickup address. The seller needs to correct it; choose manual delivery or pickup for now.",
+          SHIPBUBBLE_CUSTOMER_ADDRESS_INVALID: "Shipbubble couldn't validate this delivery address. Check the street, city, state and phone, then edit the address to try again; manual delivery or pickup is also available.",
+          DELIVERY_ADDRESS_UNSUPPORTED: "Shipbubble couldn't validate an address. Check your delivery details; if they are correct, the seller needs to check the Main Branch pickup address. Manual delivery or pickup is available.",
+          SHIPBUBBLE_NO_RATES: "There are no Shipbubble couriers available for this route. Choose manual delivery or pickup instead.",
+          SHIPBUBBLE_UNAVAILABLE: "Shipbubble is temporarily unavailable. Choose manual delivery or pickup, or try again later.",
+          SHIPBUBBLE_ADDRESS_VALIDATION_UNAVAILABLE: "Address validation is temporarily unavailable. Try again or choose manual delivery or pickup.",
+          SHIPBUBBLE_RATES_FAILED: "Shipbubble couldn't return prices for this route. Choose manual delivery or pickup, or try again later.",
+          SHIPPING_WEIGHT_REQUIRED: "Live rates need a shipping weight for every product. Choose manual delivery or pickup instead.",
+          SHIPBUBBLE_PRODUCT_DETAILS_REQUIRED: "Add a Shipbubble category and package size to every product, or choose manual delivery or pickup.",
+          SHIPBUBBLE_MIXED_CATEGORIES: "This cart has products from different Shipbubble categories. Choose manual delivery or pickup instead.",
+          SHIPBUBBLE_PACKAGE_SIZE_UNAVAILABLE: "A selected package is unavailable for live rates. Choose manual delivery or pickup instead.",
+          SHIPBUBBLE_PACKAGE_WEIGHT_EXCEEDED: "A product is too heavy for its selected package. Choose manual delivery or pickup instead.",
+        };
+        const message = messages[errorCode] || e?.message || "Live courier rates could not be loaded. Choose a manual delivery or pickup option instead.";
+        setShipbubbleRateError(errorCode ? `${errorCode}: ${message}` : message);
+        if (errorCode === "SHIPBUBBLE_PICKUP_ADDRESS_INVALID") setShipbubblePickupAddressInvalid(true);
+        setShipbubbleUnavailable(true);
+      } finally {
+        if (shipbubbleRateRequestId.current === requestId) setRatesBusy(false);
+      }
+    }, 500);
+
+    return () => {
+      window.clearTimeout(timeout);
+      if (shipbubbleRateRequestId.current === requestId) shipbubbleRateRequestId.current += 1;
+      setRatesBusy(false);
+    };
+  }, [deliveryOptions, deliveryOptionId, shipbubbleUnavailable, shipbubbleQuote, customer.name, customer.email, customer.phone, cart, addr.address, addr.city, addr.state, addr.phone, addr.instructions, subdomain]);
+
   /* ------------------------------------------------------------ Category + search filtering */
 
   useEffect(() => {
@@ -1037,8 +1176,8 @@ export default function StoreView() {
     if (availablePaymentMethods.length === 0) return;
     if (availablePaymentMethods.includes(paymentMethod)) return;
 
-    if (availablePaymentMethods.includes("paystack")) {
-      setPaymentMethod("paystack");
+    if (availablePaymentMethods.includes("flutterwave")) {
+      setPaymentMethod("flutterwave");
       return;
     }
     if (availablePaymentMethods.includes("bank_transfer")) {
@@ -1103,6 +1242,10 @@ export default function StoreView() {
           name: p.name,
           variantName: variant?.name,
           price,
+          originalPrice: variant?.sellingPrice != null ? price : rawNum(p.price),
+          shippingWeightKg: p.shippingWeightKg == null ? null : rawNum(p.shippingWeightKg),
+          shipbubbleCategoryId: p.shipbubbleCategoryId ?? null,
+          shipbubbleBoxSizeId: p.shipbubbleBoxSizeId ?? null,
           qty: 1,
           image: p.coverImageUrl || p.images?.[0],
           stockStatus: status,
@@ -1128,6 +1271,7 @@ export default function StoreView() {
   };
 
   const subtotal = cart.reduce((total, line) => total + line.price * line.qty, 0);
+  const productDiscount = cart.reduce((total, line) => total + Math.max(0, (line.originalPrice ?? line.price) - line.price) * line.qty, 0);
   const count = cart.reduce((total, line) => total + line.qty, 0);
 
   /* ------------------------------------------------------------ Campaign */
@@ -1150,14 +1294,33 @@ export default function StoreView() {
       );
       const res: PublicOrderView = rawResponse?.id ? rawResponse : rawResponse?.data;
       setOrderView(res);
+      setResult((current) => (current ? { ...current, status: res.status } : current));
       return res;
     } catch (e: any) {
+      const errorCode = e?.code || e?.body?.error?.code;
+      if (["SHIPBUBBLE_QUOTE_EXPIRED", "SHIPBUBBLE_QUOTE_MISMATCH", "SHIPBUBBLE_RATE_NOT_FOUND"].includes(errorCode)) {
+        setShipbubbleQuote(null);
+        setShipbubbleChoice(null);
+        setShipbubbleQuoteCleared(true);
+        setShipbubbleUnavailable(false);
+        setShipbubbleRateError(`${errorCode}: ${checkoutErrorMessage(e)}`);
+      }
       setErr(checkoutErrorMessage(e));
       return null;
     } finally {
       setLoadingOrder(false);
     }
   }, []);
+
+  // Keep the receipt current after Flutterwave confirms payment or the merchant
+  // adds fulfillment/tracking updates. The customer can still refresh manually.
+  useEffect(() => {
+    if (!cartOpen || !result?.orderId) return;
+    const timer = window.setInterval(() => {
+      void fetchOrder(result.orderId);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [cartOpen, result?.orderId, fetchOrder]);
 
   /* ------------------------------------------------------------ Mark bank transfer paid */
 
@@ -1197,7 +1360,7 @@ export default function StoreView() {
     }
 
     // Only block when the backend explicitly said there are no payment methods.
-    // If Paystack was supplied as the backwards-compatible default, proceed.
+    // If Flutterwave was supplied as the backwards-compatible default, proceed.
     if (availablePaymentMethods.length === 0) {
       return setErr("This store hasn't configured a payment method yet.");
     }
@@ -1207,7 +1370,10 @@ export default function StoreView() {
 
     // When the store publishes fulfilment options, one must be chosen —
     // and a DELIVERY option needs the buyer's address (and phone) to ship to.
-    if (deliveryOptions.length > 0 && !selectedDelivery) {
+    if (deliveryOptions.length === 0) {
+      return setErr("This store has no delivery or pickup option enabled yet. Please contact the seller before placing your order.");
+    }
+    if (!selectedDelivery || !visibleDeliveryOptions.some((option) => option.id === selectedDelivery.id)) {
       return setErr("Please choose a delivery or pickup option.");
     }
     if (selectedDelivery?.kind === "DELIVERY") {
@@ -1220,7 +1386,13 @@ export default function StoreView() {
       if (!addr.city.trim()) return setErr("Please enter your city.");
       if (!addr.state.trim()) return setErr("Please enter your state.");
     }
-    if (selectedDelivery?.provider === "SHIPBUBBLE" && (!shipbubbleQuote?.quoteId || !shipbubbleChoice)) return setErr("Get courier rates and choose a delivery service before checkout.");
+    if (selectedDelivery?.provider === "SHIPBUBBLE" && (!shipbubbleQuote?.quoteId || !shipbubbleChoice)) return setErr("Live courier rates are loading. Please wait for the prices, then choose a delivery service.");
+    if (selectedDelivery?.provider === "SHIPBUBBLE" && shipbubbleQuote?.expiresAt && Date.parse(shipbubbleQuote.expiresAt) <= Date.now()) {
+      setShipbubbleQuote(null);
+      setShipbubbleChoice(null);
+      setShipbubbleQuoteCleared(true);
+      return setErr("These courier rates have expired. Current prices are being requested automatically.");
+    }
 
     setCheckingOut(true);
 
@@ -1258,9 +1430,14 @@ export default function StoreView() {
         paymentMethod,
       };
 
+      const serialized = JSON.stringify(payload);
+      if (paymentMethod === "flutterwave" && paymentAttempt.current?.payload !== serialized) {
+        paymentAttempt.current = { payload: serialized, key: crypto.randomUUID() };
+      }
       const rawResponse: any = await api.publicPost(
         `/api/public/checkout/${encodeURIComponent(subdomain)}`,
-        payload
+        payload,
+        paymentMethod === "flutterwave" && paymentAttempt.current ? { "Idempotency-Key": paymentAttempt.current.key } : undefined
       );
 
       const res = rawResponse?.order ? rawResponse : rawResponse?.data || rawResponse;
@@ -1272,9 +1449,9 @@ export default function StoreView() {
       }
 
       const provider: PaymentMethod =
-        payment?.provider === "bank_transfer" ? "bank_transfer" : "paystack";
+        payment?.provider === "bank_transfer" ? "bank_transfer" : "flutterwave";
 
-      setResult({
+      const receipt = {
         number: order.orderNumber,
         orderId: order.id,
         total: order.total,
@@ -1283,28 +1460,36 @@ export default function StoreView() {
         redirectUrl: payment?.redirectUrl || null,
         bankDetails: payment?.bankDetails || null,
         status: order.status || "PENDING",
-      });
+        brikohFee: order.brikohFee,
+        brikohFeePayer: order.brikohFeePayer,
+        discountAmount: order.discountAmount,
+        deliveryFee: order.delivery?.fee,
+      };
+      setResult(receipt);
 
       setOrderView(null);
+      paymentAttempt.current = null;
       setCart([]);
       setCode("");
 
-      // Paystack: never mark paid from the frontend.
-      if (provider === "paystack" && payment?.redirectUrl) {
+      // Leave the receipt open while Flutterwave runs in a separate tab. The
+      // order endpoint is polled while this drawer is open so payment and
+      // fulfillment updates appear as the backend confirms them.
+      setCartOpen(true);
+      void fetchOrder(order.id);
+      if (provider === "flutterwave" && payment?.redirectUrl) {
+        try { sessionStorage.setItem(`brikoh.checkout.${subdomain}`, JSON.stringify(receipt)); } catch { /* Storage may be unavailable. */ }
         window.location.assign(payment.redirectUrl);
-        return;
       }
-
-      if (provider === "paystack" && !payment?.redirectUrl) {
-        setErr("Paystack checkout was created, but no payment URL was returned. Please try again.");
-        return;
-      }
-
-      if (provider === "bank_transfer") {
-        setCartOpen(true);
-        void fetchOrder(order.id);
+      if (provider === "flutterwave" && !payment?.redirectUrl) {
+        setErr("Flutterwave checkout was created, but no payment URL was returned. Please contact the seller.");
       }
     } catch (e: any) {
+      if (["SHIPBUBBLE_QUOTE_EXPIRED", "SHIPBUBBLE_QUOTE_MISMATCH", "SHIPBUBBLE_RATE_NOT_FOUND"].includes(e?.code)) {
+        setShipbubbleQuote(null);
+        setShipbubbleChoice(null);
+        setShipbubbleQuoteCleared(true);
+      }
       setErr(checkoutErrorMessage(e));
     } finally {
       setCheckingOut(false);
@@ -1389,12 +1574,18 @@ export default function StoreView() {
 
   const selectedDelivery =
     deliveryOptions.find((option) => option.id === deliveryOptionId) || null;
+  const visibleDeliveryOptions = deliveryOptions;
+
   // Fee = the option's flat base fee (read server-side from the option —
   // the client never sends a fee).
-  const deliveryFee = selectedDelivery ? rawNum(selectedDelivery.baseFee) : 0;
-  const cartTotal = subtotal + deliveryFee;
+  const deliveryFee = selectedDelivery?.provider === "SHIPBUBBLE"
+    ? rawNum(shipbubbleChoice?.fee)
+    : selectedDelivery ? rawNum(selectedDelivery.baseFee) : 0;
+  const commissionFee = paymentMethod === "flutterwave" && commission?.feePayer === "CUSTOMER"
+    ? Math.round(subtotal * commission.rateBasisPoints / 10000 * 100) / 100 : 0;
+  const cartTotal = subtotal + deliveryFee + commissionFee;
 
-  const paystackAvailable = availablePaymentMethods.includes("paystack");
+  const flutterwaveAvailable = availablePaymentMethods.includes("flutterwave");
   const bankTransferAvailable = availablePaymentMethods.includes("bank_transfer");
   const announcement = settings.announcementBar;
   const showAnnouncement = !!(announcement?.enabled && announcement?.text?.trim());
@@ -2415,9 +2606,12 @@ export default function StoreView() {
                     <p className="mt-1 text-sm text-ink-400">
                       Total: {fm(rawNum(result.total), DEFAULT_CURRENCY)}
                     </p>
+                    {result.discountAmount && rawNum(result.discountAmount) > 0 && <p className="text-sm text-leaf-700">Discount: {fm(rawNum(result.discountAmount), DEFAULT_CURRENCY)}</p>}
+                    {result.deliveryFee && <p className="text-sm text-ink-500">Delivery: {fm(rawNum(result.deliveryFee), DEFAULT_CURRENCY)}</p>}
+                    {result.brikohFeePayer === "CUSTOMER" && result.brikohFee && <p className="text-sm text-ink-500">Brikoh fee: {fm(rawNum(result.brikohFee), DEFAULT_CURRENCY)}</p>}
                   </div>
 
-                  {result.provider === "paystack" && (
+                  {result.provider === "flutterwave" && (
                     <div className="mt-6">
                       <div className="rounded-2xl border border-cream-200 bg-cream-50 p-4">
                         <div className="flex items-start gap-3">
@@ -2428,9 +2622,9 @@ export default function StoreView() {
                             <Icon name="shield" size={19} />
                           </span>
                           <div>
-                            <p className="text-sm font-extrabold">Secure Paystack checkout</p>
+                            <p className="text-sm font-extrabold">Secure Flutterwave checkout</p>
                             <p className="mt-1 text-xs leading-relaxed text-ink-400">
-                              You'll be redirected to Paystack to complete your payment securely.
+                              Continue in a new tab to complete payment. Keep this receipt open to see payment and delivery updates.
                             </p>
                           </div>
                         </div>
@@ -2439,6 +2633,8 @@ export default function StoreView() {
                       {result.redirectUrl && (
                         <a
                           href={result.redirectUrl}
+                          target="_blank"
+                          rel="noreferrer"
                           className="sf-shine mt-4 flex items-center justify-center gap-2 rounded-xl px-5 py-3.5 text-sm font-extrabold text-white shadow-lg"
                           style={{
                             background: `linear-gradient(135deg, ${accent}, ${accent}DD)`,
@@ -2446,20 +2642,21 @@ export default function StoreView() {
                           }}
                         >
                           <Icon name="external" size={15} />
-                          Continue to Paystack
+                          Continue to Flutterwave
                         </a>
                       )}
 
                       {!result.redirectUrl && (
                         <div className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-center text-xs font-bold text-red-600">
-                          Paystack could not provide a payment link. Please try checkout again.
+                          Flutterwave could not provide a payment link. Please try checkout again.
                         </div>
                       )}
 
-                      <p className="mt-3 text-center text-[11px] leading-relaxed text-ink-400">
-                        Your order is not considered paid until Paystack confirms the payment to
-                        Brikoh.
-                      </p>
+                      {orderView?.status === "PAID" ? (
+                        <p className="mt-3 rounded-xl bg-leaf-50 px-4 py-3 text-center text-sm font-semibold text-leaf-700">Payment confirmed. Your order is paid.</p>
+                      ) : (
+                        <p className="mt-3 text-center text-[11px] leading-relaxed text-ink-400">Your order is not considered paid until Flutterwave confirms it. This receipt checks for payment and fulfillment updates while it stays open.</p>
+                      )}
                     </div>
                   )}
 
@@ -2551,6 +2748,8 @@ export default function StoreView() {
                         )}
                       </div>
                       {orderView.delivery?.optionName && <p className="mt-2 text-sm font-bold">{orderView.delivery.optionName}{orderView.delivery.kind ? ` · ${titleCase(orderView.delivery.kind)}` : ""}</p>}
+                      {orderView.delivery?.fee != null && <p className="mt-1 text-xs text-ink-500">Delivery fee: {fm(rawNum(orderView.delivery.fee), DEFAULT_CURRENCY)}</p>}
+                      {(orderView.delivery?.address || orderView.delivery?.city || orderView.delivery?.state) && <p className="mt-1 text-xs text-ink-500">Deliver to: {[orderView.delivery.address, orderView.delivery.city, orderView.delivery.state].filter(Boolean).join(", ")}</p>}
                       {orderView.delivery?.pickupAddressText && <p className="mt-1 text-xs text-ink-500">Pickup at {orderView.delivery.pickupAddressText}</p>}
                       {(orderView.fulfillment?.courierName || orderView.fulfillment?.courierPhone) && (
                         <p className="mt-2 text-xs text-ink-500">
@@ -2589,6 +2788,7 @@ export default function StoreView() {
                     className="mt-4 w-full"
                     onClick={() => {
                       setCartOpen(false);
+                      try { sessionStorage.removeItem(`brikoh.checkout.${subdomain}`); } catch { /* Storage may be unavailable. */ }
                       setResult(null);
                       setOrderView(null);
                       setErr("");
@@ -2685,7 +2885,7 @@ export default function StoreView() {
                       </p>
   
                       <div className="grid gap-2">
-                        {deliveryOptions.map((option) => {
+                        {visibleDeliveryOptions.map((option) => {
                           const active = deliveryOptionId === option.id;
                           const base = rawNum(option.baseFee);
                           return (
@@ -2694,8 +2894,11 @@ export default function StoreView() {
                                 type="button"
                                 onClick={() => {
                                   setDeliveryOptionId(option.id);
+                                  if (shipbubbleQuote) setShipbubbleQuoteCleared(true);
                                   setShipbubbleQuote(null);
                                   setShipbubbleChoice(null);
+                                  setShipbubbleUnavailable(false);
+                                  setShipbubbleRateError("");
                                   setErr("");
                                 }}
                                 disabled={checkingOut}
@@ -2721,14 +2924,13 @@ export default function StoreView() {
                                   )}
                                 </div>
                                 <span className="ml-3 shrink-0 text-sm font-extrabold tabular-nums">
-                                  {option.provider === "SHIPBUBBLE" ? "Get courier rates" : base > 0 ? fm(base, DEFAULT_CURRENCY) : "Free"}
+                                  {option.provider === "SHIPBUBBLE" ? "Live courier prices" : base > 0 ? fm(base, DEFAULT_CURRENCY) : "Free"}
                                 </span>
                               </button>
   
                               {active &&
                                 option.kind === "PICKUP" &&
-                                (option.pickupAddressText ||
-                                  option.pickupLocation?.address) && (
+                                (option.pickupAddress || option.pickupAddressText || option.pickupLocation?.address || option.pickupInstructions || option.pickupHours) && (
                                   <p className="mt-2 flex items-start gap-1.5 rounded-xl border border-cream-200 bg-cream-50 px-3 py-2 text-xs leading-relaxed text-ink-500">
                                     <Icon
                                       name="pin"
@@ -2736,8 +2938,9 @@ export default function StoreView() {
                                       className="mt-0.5 shrink-0 text-ink-400"
                                     />
                                     <span>
-                                      {option.pickupAddressText ||
-                                        option.pickupLocation?.address}
+                                      {option.pickupAddress || option.pickupAddressText || option.pickupLocation?.address}
+                                      {option.pickupInstructions && <span className="block">{option.pickupInstructions}</span>}
+                                      {option.pickupHours && <span className="block">Hours: {option.pickupHours}</span>}
                                     </span>
                                   </p>
                                 )}
@@ -2754,7 +2957,7 @@ export default function StoreView() {
                           <Input
                             value={addr.address}
                             maxLength={500}
-                            onChange={(e) => { setAddr({ ...addr, address: e.target.value }); setShipbubbleQuote(null); setShipbubbleChoice(null); }}
+                            onChange={(e) => setAddr({ ...addr, address: e.target.value })}
                             placeholder="Street address"
                             disabled={checkingOut}
                           />
@@ -2762,14 +2965,14 @@ export default function StoreView() {
                             <Input
                               value={addr.city}
                               maxLength={120}
-                              onChange={(e) => { setAddr({ ...addr, city: e.target.value }); setShipbubbleQuote(null); setShipbubbleChoice(null); }}
+                              onChange={(e) => setAddr({ ...addr, city: e.target.value })}
                               placeholder="City"
                               disabled={checkingOut}
                             />
                             <Input
                               value={addr.state}
                               maxLength={120}
-                              onChange={(e) => { setAddr({ ...addr, state: e.target.value }); setShipbubbleQuote(null); setShipbubbleChoice(null); }}
+                              onChange={(e) => setAddr({ ...addr, state: e.target.value })}
                               placeholder="State"
                               disabled={checkingOut}
                             />
@@ -2778,7 +2981,7 @@ export default function StoreView() {
                             type="tel"
                             value={addr.phone}
                             maxLength={30}
-                            onChange={(e) => { setAddr({ ...addr, phone: e.target.value }); setShipbubbleQuote(null); setShipbubbleChoice(null); }}
+                            onChange={(e) => setAddr({ ...addr, phone: e.target.value })}
                             placeholder="Delivery phone (required)"
                             disabled={checkingOut}
                           />
@@ -2792,23 +2995,19 @@ export default function StoreView() {
                             disabled={checkingOut}
                           />
                           {selectedDelivery?.provider === "SHIPBUBBLE" && <div className="space-y-2">
-                            <Button variant="outline" loading={ratesBusy} disabled={checkingOut} onClick={async () => {
-                              if (!addr.address.trim() || !addr.city.trim() || !addr.state.trim() || !addr.phone.trim()) return setErr("Enter your delivery address, city, state and phone to get courier rates.");
-                              setRatesBusy(true); setErr(""); setShipbubbleQuote(null); setShipbubbleChoice(null);
-                              try {
-                                const response: any = await api.publicPost(`/api/public/checkout/${encodeURIComponent(subdomain)}/shipping-rates`, {
-                                  customer: { name: customer.name.trim(), email: customer.email.trim(), ...(customer.phone.trim() ? { phone: customer.phone.trim() } : {}) },
-                                  items: cart.map((line) => ({ productId: line.productId, ...(line.variantId ? { variantId: line.variantId } : {}), quantity: line.qty })),
-                                  deliveryOptionId: selectedDelivery.id,
-                                  deliveryAddress: addr.address.trim(), deliveryCity: addr.city.trim(), deliveryState: addr.state.trim(), deliveryPhone: addr.phone.trim(),
-                                  ...(addr.instructions.trim() ? { deliveryInstructions: addr.instructions.trim() } : {}),
-                                });
-                                const quote = response?.data || response;
-                                setShipbubbleQuote(quote);
-                                if (!Array.isArray(quote?.options) || quote.options.length === 0) setErr("No courier services are available for this address.");
-                              } catch (e: any) { setErr(e?.message || "Couldn't load courier rates."); }
-                              finally { setRatesBusy(false); }
-                            }}>Get courier rates</Button>
+                            <p className="text-xs text-ink-500">
+                              {ratesBusy
+                                ? "Getting live courier prices…"
+                                : shipbubbleQuoteCleared && !shipbubbleQuote
+                                  ? "Your cart or delivery details changed. Updating courier prices automatically…"
+                                  : !customer.name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email.trim()) || !addr.address.trim() || !addr.city.trim() || !addr.state.trim() || !addr.phone.trim()
+                                    ? "Enter your name, valid email and delivery details to see live courier prices."
+                                    : "Live courier prices update automatically when your cart or delivery details change."}
+                            </p>
+                            {shipbubbleRateError && <p className="text-xs font-semibold text-amber-700">{shipbubbleRateError}</p>}
+                            {shipbubbleUnavailable && <button type="button" className="text-xs font-bold text-brand-600" onClick={() => { setShipbubblePickupAddressInvalid(false); setShipbubbleUnavailable(false); setShipbubbleRateError(""); }}>Retry courier prices</button>}
+                            {shipbubbleQuote && (!shipbubbleQuote.options?.length) && <p className="text-xs text-ink-500">No live courier prices are available for this destination. Choose manual delivery or pickup instead.</p>}
+                            {shipbubbleQuote?.packageSize && <p className="text-xs text-ink-500">{shipbubbleQuote.packageSize} parcel{shipbubbleQuote.estimatedWeightKg != null ? ` · estimated ${shipbubbleQuote.estimatedWeightKg} kg` : ""}{shipbubbleQuote.expiresAt ? ` · rates expire ${new Date(shipbubbleQuote.expiresAt).toLocaleTimeString()}` : ""}</p>}
                             {shipbubbleQuote?.options?.map((choice: any, index: number) => <button type="button" key={`${choice.courierId}-${choice.serviceCode}-${index}`} onClick={() => setShipbubbleChoice(choice)} className={cls("flex w-full items-center justify-between rounded-lg border p-3 text-left", shipbubbleChoice === choice ? "border-brand-500 bg-brand-50" : "border-cream-200 bg-white")}>
                               <span><span className="block text-sm font-bold">{choice.name}</span>{choice.deliveryEta && <span className="text-xs text-ink-400">{choice.deliveryEta}</span>}</span><span className="font-extrabold">{fm(rawNum(choice.fee), choice.currency || DEFAULT_CURRENCY)}</span>
                             </button>)}
@@ -2818,13 +3017,18 @@ export default function StoreView() {
                     </div>
                   )}
   
+                  {deliveryOptions.length === 0 && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-800">
+                      Delivery is not available for this store yet. Shipbubble needs a Main Branch address plus shipping weight, category, and package size on the products; the seller can also configure manual delivery/pickup.
+                    </div>
+                  )}
                   {availablePaymentMethods.length > 0 && (
                     <div>
                       <div className="mb-2 flex items-center justify-between">
                         <p className="text-xs font-extrabold uppercase tracking-wide text-ink-400">
                           Payment method
                         </p>
-                        {paystackAvailable && (
+                        {flutterwaveAvailable && (
                           <span className="text-[10px] font-bold text-leaf-600">
                             Secure checkout
                           </span>
@@ -2832,17 +3036,17 @@ export default function StoreView() {
                       </div>
   
                       <div className="grid gap-2">
-                        {paystackAvailable && (
+                        {flutterwaveAvailable && (
                           <button
                             type="button"
                             onClick={() => {
-                              setPaymentMethod("paystack");
+                              setPaymentMethod("flutterwave");
                               setErr("");
                             }}
                             disabled={checkingOut}
                             className={cls(
                               "flex items-center justify-between rounded-xl border-2 px-4 py-3 text-left transition-all",
-                              paymentMethod === "paystack"
+                              paymentMethod === "flutterwave"
                                 ? "border-brand-500 bg-brand-50 shadow-sm"
                                 : "border-cream-200 bg-white hover:border-brand-300",
                               checkingOut && "cursor-not-allowed opacity-70"
@@ -2858,19 +3062,19 @@ export default function StoreView() {
                               <div>
                                 <p className="text-sm font-extrabold">Pay online</p>
                                 <p className="mt-0.5 text-xs text-ink-400">
-                                  Card, bank & other Paystack options
+                                  Card, bank & other Flutterwave options
                                 </p>
                               </div>
                             </div>
                             <span
                               className="flex h-5 w-5 items-center justify-center rounded-full border-2"
                               style={
-                                paymentMethod === "paystack"
+                                paymentMethod === "flutterwave"
                                   ? { borderColor: accent, background: accent }
                                   : undefined
                               }
                             >
-                              {paymentMethod === "paystack" && (
+                              {paymentMethod === "flutterwave" && (
                                 <span className="h-2 w-2 rounded-full bg-white" />
                               )}
                             </span>
@@ -2940,19 +3144,26 @@ export default function StoreView() {
               <div className="space-y-3.5 border-t border-cream-200 bg-cream-50 px-5 py-4 shadow-[0_-8px_20px_-16px_rgba(0,0,0,0.2)]">
                 {err && <p className="text-xs font-bold text-danger-500">{err}</p>}
 
+                <div className="flex justify-between text-sm"><span>Product subtotal</span><span>{fm(subtotal + productDiscount, DEFAULT_CURRENCY)}</span></div>
+                {productDiscount > 0 && <div className="flex justify-between text-sm text-leaf-700"><span>Product discount</span><span>−{fm(productDiscount, DEFAULT_CURRENCY)}</span></div>}
+                {code.trim() && <p className="text-xs text-ink-500">The server will validate your discount code and confirm the final total at checkout.</p>}
+
                 {selectedDelivery && (
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-bold text-ink-500">
-                      Delivery
+                            {selectedDelivery.provider === "SHIPBUBBLE" && shipbubbleChoice?.name ? `Delivery · ${shipbubbleChoice.name}` : "Delivery"}
                     </span>
                     <span className="text-sm font-extrabold tabular-nums">
-                      {deliveryFee > 0 ? fm(deliveryFee, DEFAULT_CURRENCY) : "Free"}
+                      {selectedDelivery.provider === "SHIPBUBBLE" && !shipbubbleChoice ? "Choose a courier for live pricing" : deliveryFee > 0 ? fm(deliveryFee, DEFAULT_CURRENCY) : "Free"}
                     </span>
                   </div>
                 )}
 
+                {paymentMethod === "flutterwave" && commission?.feePayer === "CUSTOMER" && <div className="flex justify-between text-sm"><span>Brikoh fee</span><span>{fm(commissionFee, DEFAULT_CURRENCY)}</span></div>}
+                {paymentMethod === "flutterwave" && commission?.feePayer === "MERCHANT" && <p className="text-xs text-ink-500">The seller pays the Brikoh commission.</p>}
+
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-ink-500">Total</span>
+                  <span className="text-sm font-bold text-ink-500">{code.trim() ? "Estimated total" : "Total"}</span>
                   <span className="font-display text-xl font-extrabold tabular-nums">
                     {fm(cartTotal, DEFAULT_CURRENCY)}
                   </span>
@@ -2960,7 +3171,7 @@ export default function StoreView() {
 
                 <button
                   onClick={checkout}
-                  disabled={checkingOut || availablePaymentMethods.length === 0}
+                  disabled={checkingOut || availablePaymentMethods.length === 0 || deliveryOptions.length === 0}
                   className="sf-shine flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-[15px] font-extrabold text-white shadow-lg transition-all disabled:cursor-not-allowed disabled:opacity-60"
                   style={{
                     background: `linear-gradient(135deg, ${accent}, ${accent}DD)`,
@@ -2970,22 +3181,21 @@ export default function StoreView() {
                   {checkingOut ? (
                     <>
                       <Spinner size={16} />
-                      {paymentMethod === "paystack" ? "Connecting to Paystack…" : "Placing order…"}
+                      {paymentMethod === "flutterwave" ? "Connecting to Flutterwave…" : "Placing order…"}
                     </>
                   ) : (
                     <>
                       <Icon name="shield" size={16} />
-                      {paymentMethod === "bank_transfer" ? "Place order" : "Pay securely with Paystack"}
+                      {paymentMethod === "bank_transfer" ? "Place order" : "Pay securely with Flutterwave"}
                     </>
                   )}
                 </button>
 
-                {paymentMethod === "paystack" && paystackAvailable && (
+                {paymentMethod === "flutterwave" && flutterwaveAvailable && (
                   <div className="flex items-center justify-center gap-2 text-center">
                     <Icon name="shield" size={12} className="text-ink-300" />
                     <p className="text-[10px] leading-relaxed text-ink-400">
-                      Secure payment powered by Paystack. You'll be redirected to Paystack to
-                      complete payment.
+                      Secure payment powered by Flutterwave. Your order receipt stays open while you pay.
                     </p>
                   </div>
                 )}

@@ -1,3 +1,4 @@
+import MarketplacePayments from "./MarketplacePayments";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
@@ -19,7 +20,6 @@ import {
   Money,
   PageHead,
   Select,
-  StatusBadge,
   Tabs,
   toast,
 } from "../components/ui";
@@ -51,7 +51,7 @@ export default function StorefrontStudio() {
       )}
       {tab === "campaigns" && <Campaigns />}
       {tab === "delivery" && <DeliveryOptions />}
-      {tab === "payments" && <Payments />}
+      {tab === "payments" && <MarketplacePayments />}
     </div>
   );
 }
@@ -905,219 +905,6 @@ function Campaigns() {
         body="The banner disappears from your storefront. Linked discount codes stay."
         confirmLabel="Delete campaign"
       />
-    </div>
-  );
-}
-
-/* ----------------------------------- Payments -------------------------------- */
-
-function Payments() {
-  const [status, setStatus] = useState<any>(null);
-  const [settlements, setSettlements] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const [publicKey, setPublicKey] = useState("");
-  const [secretKey, setSecretKey] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res: any = await api.get("/api/dashboard/payments/provider");
-      setStatus(res);
-      if (res.publicKey) setPublicKey(res.publicKey);
-    } catch (e: any) {
-      if (e?.status === 403) {
-        setError("Only the store owner can manage payment keys.");
-      } else {
-        setError(e?.message || "Couldn't load payment settings.");
-      }
-    }
-    try {
-      const sRes: any = await api.get("/api/dashboard/payments/settlements");
-      setSettlements(
-        Array.isArray(sRes?.settlements) ? sRes.settlements : []
-      );
-    } catch {
-      setSettlements([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const configured = status?.configured === true;
-
-  const save = async () => {
-    if (!publicKey.trim() || !secretKey.trim()) {
-      toast.error("Enter both your public and secret keys.");
-      return;
-    }
-    setSaving(true);
-    try {
-      await api.put("/api/dashboard/payments/provider", {
-        provider: "paystack",
-        publicKey: publicKey.trim(),
-        secretKey: secretKey.trim(),
-      });
-      toast.success(
-        "Payment keys saved — your storefront can now take card payments."
-      );
-      setSecretKey(""); // never keep secret in state after save
-      load();
-    } catch (e: any) {
-      toast.error(e?.message || "Couldn't save the payment provider.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="grid gap-5 lg:grid-cols-2">
-      <div className="card anim-rise p-5">
-        <h3 className="font-display text-base font-extrabold">
-          Online payments
-        </h3>
-        <p className="mt-0.5 text-xs text-ink-400">
-          Bring your own Paystack keys. The secret key is encrypted at rest and
-          never returned in full.
-        </p>
-
-        <div className="mt-4 flex items-center gap-3 rounded-xl border border-cream-200 px-4 py-3">
-          <span
-            className={cls(
-              "flex h-10 w-10 items-center justify-center rounded-xl",
-              configured
-                ? "bg-leaf-100 text-leaf-700"
-                : "bg-gold-100 text-gold-600"
-            )}
-          >
-            <Icon name={configured ? "check" : "key"} size={18} />
-          </span>
-          <div>
-            <p className="text-sm font-extrabold">
-              {configured
-                ? "Paystack connected"
-                : "No provider connected yet"}
-            </p>
-            <p className="text-xs text-ink-400">
-              {configured
-                ? status?.secretKeyMasked
-                  ? `Secret: ${status.secretKeyMasked}`
-                  : "Storefront checkout accepts online payment."
-                : "Add your Paystack keys to accept card payments online."}
-            </p>
-          </div>
-        </div>
-
-        {loading ? (
-          <div className="mt-4 space-y-3">
-            <div className="skeleton h-10" />
-            <div className="skeleton h-10" />
-          </div>
-        ) : error ? (
-          <p className="mt-4 text-sm font-semibold text-danger-500">{error}</p>
-        ) : (
-          <div className="mt-5 space-y-4">
-            <Field label="Public key">
-              <Input
-                value={publicKey}
-                onChange={(e) => setPublicKey(e.target.value)}
-                placeholder="pk_live_… or pk_test_…"
-                className="font-mono text-xs"
-              />
-            </Field>
-            <Field
-              label="Secret key"
-              hint={
-                configured
-                  ? "Enter a new secret to replace the current one."
-                  : "From Paystack → Settings → API keys."
-              }
-            >
-              <Input
-                type="password"
-                value={secretKey}
-                onChange={(e) => setSecretKey(e.target.value)}
-                placeholder="sk_live_… or sk_test_…"
-                className="font-mono text-xs"
-              />
-            </Field>
-            <Button loading={saving} onClick={save} icon="check">
-              Save keys
-            </Button>
-          </div>
-        )}
-      </div>
-
-      <div className="card anim-rise self-start overflow-hidden">
-        <div className="border-b border-cream-200 px-5 py-3.5">
-          <h3 className="font-display text-base font-extrabold">
-            Settlements
-          </h3>
-          <p className="text-xs text-ink-400">
-            Live from Paystack for paid orders
-          </p>
-        </div>
-        {settlements.length === 0 ? (
-          <p className="px-5 py-8 text-center text-sm font-semibold text-ink-400">
-            Paid online orders appear here with their settlement status.
-          </p>
-        ) : (
-          <div className="overflow-x-auto scrollbar-slim">
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>Ref</th>
-                  <th>Paid</th>
-                  <th className="text-right">Amount</th>
-                  <th>Txn</th>
-                  <th>Settlement</th>
-                </tr>
-              </thead>
-              <tbody>
-                {settlements.map((s) => (
-                  <tr key={s.orderId || s.reference}>
-                    <td className="font-mono text-xs font-bold">
-                      {s.reference || "—"}
-                    </td>
-                    <td className="whitespace-nowrap text-ink-500">
-                      {fd(s.paidAt)}
-                    </td>
-                    <td className="text-right">
-                      <Money
-                        v={s.total}
-                        currency={s.currency || "NGN"}
-                        strong
-                      />
-                    </td>
-                    <td>
-                      <StatusBadge status={s.transactionStatus || "unknown"} />
-                    </td>
-                    <td>
-                      {s.settlement?.status === "SETTLED" ? (
-                        <Badge tone="green">Settled</Badge>
-                      ) : (
-                        <span
-                          className="text-xs text-ink-400"
-                          title={s.settlement?.detail}
-                        >
-                          Unavailable
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
     </div>
   );
 }

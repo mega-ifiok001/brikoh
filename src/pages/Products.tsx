@@ -66,6 +66,8 @@ interface FormState {
   price: string;
   costPrice: string;
   shippingWeightKg: string;
+  shipbubbleCategoryId: string;
+  shipbubbleBoxSizeId: string;
   discountPrice: string;
   description: string;
   categoryId: string;
@@ -77,6 +79,11 @@ interface FormState {
   /** Which of `images` is the listing/checkout photo. */
   coverImageUrl: string;
   variantRows: VariantRow[];
+}
+
+interface ShipbubbleShippingOptions {
+  categories: Array<{ id: number; name: string }>;
+  packageSizes: Array<{ id: number; providerId?: number | null; name: string; lengthCm: number; widthCm: number; heightCm: number; maxWeightKg: number }>;
 }
 
 interface ImportProduct {
@@ -117,6 +124,8 @@ const BLANK: FormState = {
   price: "",
   costPrice: "",
   shippingWeightKg: "",
+  shipbubbleCategoryId: "",
+  shipbubbleBoxSizeId: "",
   discountPrice: "",
   description: "",
   categoryId: "",
@@ -171,6 +180,9 @@ export default function Products() {
   const [form, setForm] = useState<FormState>(BLANK);
   const [formBusy, setFormBusy] = useState(false);
   const [formErr, setFormErr] = useState("");
+  const [shipbubbleOptions, setShipbubbleOptions] = useState<ShipbubbleShippingOptions>({ categories: [], packageSizes: [] });
+  const [shipbubbleOptionsLoading, setShipbubbleOptionsLoading] = useState(false);
+  const [shipbubbleOptionsError, setShipbubbleOptionsError] = useState("");
 
   const [newCat, setNewCat] = useState("");
   const [newUnit, setNewUnit] = useState("");
@@ -269,6 +281,64 @@ export default function Products() {
       );
     } catch {
       // Branch loading is optional for rendering.
+    }
+  }, []);
+
+  const loadShipbubbleShippingOptions = useCallback(async () => {
+    setShipbubbleOptionsLoading(true);
+    setShipbubbleOptionsError("");
+    try {
+      const response: any = await api.get("/api/dashboard/products/shipping-options");
+      // Support the direct contract response and the common API envelope
+      // wrappers, while keeping the catalog contract names canonical below.
+      const data = response?.data?.shippingOptions
+        ?? response?.shippingOptions
+        ?? response?.data
+        ?? response;
+      // The API/provider can serialize Shipbubble's numeric IDs as strings.
+      // Normalize them once at the boundary so select values and the integer
+      // IDs required by product create/update always agree.
+      const normalizeCatalogItem = (item: any) => {
+        const id = Number(item?.id ?? item?.categoryId ?? item?.category_id
+          ?? item?.boxSizeId ?? item?.box_size_id ?? item?.packageSizeId ?? item?.package_size_id);
+        if (!Number.isSafeInteger(id) || id <= 0) return null;
+        return {
+          ...item,
+          id,
+          name: String(item?.name ?? item?.label ?? item?.packageSizeName ?? item?.package_size_name ?? "").trim(),
+          lengthCm: Number(item?.lengthCm ?? item?.length_cm ?? item?.length ?? 0),
+          widthCm: Number(item?.widthCm ?? item?.width_cm ?? item?.width ?? 0),
+          heightCm: Number(item?.heightCm ?? item?.height_cm ?? item?.height ?? 0),
+          maxWeightKg: Number(item?.maxWeightKg ?? item?.max_weight_kg ?? item?.maxWeight ?? 0),
+        };
+      };
+      const categories = (Array.isArray(data?.categories) ? data.categories : Array.isArray(data?.productCategories) ? data.productCategories : [])
+        .map(normalizeCatalogItem).filter(Boolean) as ShipbubbleShippingOptions["categories"];
+      const rawPackageSizes = data?.packageSizes ?? data?.boxSizes ?? data?.boxes ?? data?.package_sizes;
+      const packageSizeRows = Array.isArray(rawPackageSizes) ? rawPackageSizes : [];
+      const packageSizes = packageSizeRows
+        .map(normalizeCatalogItem).filter(Boolean) as ShipbubbleShippingOptions["packageSizes"];
+      setShipbubbleOptions({ categories, packageSizes });
+      if (!packageSizes.length) {
+        setShipbubbleOptionsError(packageSizeRows.length
+          ? `The API returned ${packageSizeRows.length} package sizes, but none has a usable stable id. Include packageSizes[].id; providerId may be null.`
+          : "The Shipbubble catalog response contains no package sizes. Retry loading the catalog before saving shipping details.");
+      }
+      setForm((current) => {
+        if (!current.shipbubbleCategoryId && !current.shipbubbleBoxSizeId) return current;
+        const categorySelection = current.shipbubbleCategoryId.trim().toLowerCase();
+        const packageSelection = current.shipbubbleBoxSizeId.trim().toLowerCase();
+        const selectedCategory = categories.find((item: any) => String(item.id) === current.shipbubbleCategoryId || String(item.name).trim().toLowerCase() === categorySelection);
+        const selectedPackage = packageSizes.find((item: any) => String(item.id) === current.shipbubbleBoxSizeId || packageSelection === String(item.name).trim().toLowerCase() || packageSelection.startsWith(`${String(item.name).trim().toLowerCase()} ·`));
+        if (!selectedCategory || !selectedPackage) {
+          return { ...current, shipbubbleCategoryId: "", shipbubbleBoxSizeId: "" };
+        }
+        return { ...current, shipbubbleCategoryId: String(selectedCategory.id), shipbubbleBoxSizeId: String(selectedPackage.id) };
+      });
+    } catch (e: any) {
+      setShipbubbleOptionsError(e?.message || "Shipbubble categories and package sizes could not be loaded.");
+    } finally {
+      setShipbubbleOptionsLoading(false);
     }
   }, []);
 
@@ -371,6 +441,17 @@ export default function Products() {
   const openEdit = useCallback((x: any) => {
     setEditing(x);
 
+    // Older records can contain one Shipbubble ID without the other, and
+    // older deployments may serialize a box label instead of its provider ID.
+    // Never preload a partial/invalid pair into the editor.
+    const toShipbubbleSelection = (value: unknown) => {
+      return value == null ? "" : String(value).trim();
+    };
+    const savedShipbubbleCategoryId = toShipbubbleSelection(x.shipbubbleCategoryId);
+    const savedShipbubbleBoxSizeId = toShipbubbleSelection(x.shipbubbleBoxSizeId);
+    const hasCompleteShipbubblePair = !!savedShipbubbleCategoryId && !!savedShipbubbleBoxSizeId;
+    const hasPartialShipbubblePair = !!x.shipbubbleCategoryId || !!x.shipbubbleBoxSizeId;
+
     setForm({
       name: x.name || "",
       sku: x.sku || "",
@@ -386,6 +467,8 @@ export default function Products() {
           : "",
 
       shippingWeightKg: x.shippingWeightKg != null ? String(x.shippingWeightKg) : "",
+      shipbubbleCategoryId: hasCompleteShipbubblePair ? savedShipbubbleCategoryId : "",
+      shipbubbleBoxSizeId: hasCompleteShipbubblePair ? savedShipbubbleBoxSizeId : "",
 
       discountPrice:
         x.discountPrice != null
@@ -434,7 +517,9 @@ export default function Products() {
       variantRows: [],
     });
 
-    setFormErr("");
+    setFormErr(hasPartialShipbubblePair && !hasCompleteShipbubblePair
+      ? "This product has incomplete Shipbubble settings. Choose both a category and package size, or leave both unset."
+      : "");
     setNewCat("");
     setNewUnit("");
     setImageUrl("");
@@ -454,6 +539,10 @@ export default function Products() {
         /* the list row is good enough to render the form */
       });
   }, []);
+
+  useEffect(() => {
+    if (formOpen) void loadShipbubbleShippingOptions();
+  }, [formOpen, loadShipbubbleShippingOptions]);
 
   useEffect(() => {
     if (params.get("new") === "1") {
@@ -548,6 +637,44 @@ export default function Products() {
     const shippingWeightKg = form.shippingWeightKg.trim() ? Number(form.shippingWeightKg) : null;
     if (shippingWeightKg != null && (!Number.isFinite(shippingWeightKg) || shippingWeightKg < 0.001 || shippingWeightKg > 99999.999 || !/^\d+(?:\.\d{1,3})?$/.test(form.shippingWeightKg.trim()))) {
       setFormErr("Shipping weight must be between 0.001 and 99,999.999 kg, with up to 3 decimal places.");
+      return;
+    }
+
+    const categorySelection = form.shipbubbleCategoryId.trim();
+    const boxSizeSelection = form.shipbubbleBoxSizeId.trim();
+    const selectedShipbubbleCategory = shipbubbleOptions.categories.find((item) => String(item.id) === categorySelection || String(item.name).trim().toLowerCase() === categorySelection.toLowerCase());
+    // `id` is Brikoh's stable product selection ID. It remains required even
+    // when Shipbubble's providerId is null; never substitute providerId here.
+    const selectedShipbubblePackage = shipbubbleOptions.packageSizes.find((item) => String(item.id) === boxSizeSelection || String(item.name).trim().toLowerCase() === boxSizeSelection.toLowerCase() || boxSizeSelection.toLowerCase().startsWith(`${String(item.name).trim().toLowerCase()} ·`));
+    // Coerce catalog IDs as well as select values: some backend responses
+    // contain numeric strings, while the product API requires integer IDs.
+    const shipbubbleCategoryId = categorySelection ? Number(selectedShipbubbleCategory?.id ?? categorySelection) : null;
+    const shipbubbleBoxSizeId = boxSizeSelection ? Number(selectedShipbubblePackage?.id ?? boxSizeSelection) : null;
+    if ((shipbubbleCategoryId === null) !== (shipbubbleBoxSizeId === null)) {
+      setFormErr(!categorySelection
+        ? "Shipbubble category is still Not set. Choose a category to match the selected package, or clear the package size."
+        : "Shipbubble package size is still Not set. Choose a package size to match the selected category, or clear the category.");
+      return;
+    }
+    if (shipbubbleCategoryId !== null && (!Number.isInteger(shipbubbleCategoryId) || shipbubbleCategoryId <= 0)) {
+      setFormErr("Select a category from the Shipbubble catalog.");
+      return;
+    }
+    if (shipbubbleBoxSizeId !== null && (!Number.isInteger(shipbubbleBoxSizeId) || shipbubbleBoxSizeId <= 0)) {
+      setFormErr("Select a package size from the current Shipbubble catalog.");
+      return;
+    }
+    if (categorySelection && shipbubbleOptions.categories.length > 0 && !selectedShipbubbleCategory) {
+      setFormErr("Select a category from the current Shipbubble catalog.");
+      return;
+    }
+    if (boxSizeSelection && shipbubbleOptions.packageSizes.length > 0 && !selectedShipbubblePackage) {
+      setFormErr("Select a package size from the current Shipbubble catalog.");
+      return;
+    }
+    const selectedShipbubbleBox = selectedShipbubblePackage || shipbubbleOptions.packageSizes.find((item) => item.id === shipbubbleBoxSizeId);
+    if (shippingWeightKg != null && selectedShipbubbleBox && shippingWeightKg > selectedShipbubbleBox.maxWeightKg) {
+      setFormErr(`This product exceeds the ${selectedShipbubbleBox.name} package limit of ${selectedShipbubbleBox.maxWeightKg} kg. Choose a larger package.`);
       return;
     }
 
@@ -1000,6 +1127,9 @@ export default function Products() {
       if (shippingWeightKg != null) payload.shippingWeightKg = String(shippingWeightKg);
       else if (editing) payload.shippingWeightKg = null;
 
+      payload.shipbubbleCategoryId = shipbubbleCategoryId;
+      payload.shipbubbleBoxSizeId = shipbubbleBoxSizeId;
+
       if (description) {
         payload.description =
           description;
@@ -1169,6 +1299,8 @@ export default function Products() {
       setFormErr(
         e?.code === "PRODUCT_LIMIT_REACHED"
           ? "You have reached your plan's product limit. Upgrade to add more."
+          : String(e?.message || "").includes("shipbubbleCategoryId and shipbubbleBoxSizeId must both be set")
+            ? `The API rejected the pair (category: ${categorySelection || "Not set"}, package: ${boxSizeSelection || "Not set"}). Re-select both from the current Shipbubble catalog, or set both to Not set.`
           : e?.message ||
             "Couldn't save the product."
       );
@@ -2724,6 +2856,25 @@ export default function Products() {
           <Field label="Shipping weight (kg)" hint="Needed for accurate Shipbubble courier quotes. Optional for other delivery methods.">
             <Input type="number" min="0.001" max="99999.999" step="0.001" value={form.shippingWeightKg} onChange={(e) => setForm({ ...form, shippingWeightKg: e.target.value })} placeholder="e.g. 0.5" />
           </Field>
+
+          <Field label="Shipbubble category" hint="Use the category from Shipbubble’s catalog. Optional for manual delivery/pickup.">
+            <Select value={form.shipbubbleCategoryId} disabled={shipbubbleOptionsLoading} onChange={(e) => { const value = e.target.value; setForm((current) => ({ ...current, shipbubbleCategoryId: value })); setFormErr(""); }}>
+              <option value="">Not set</option>
+              {shipbubbleOptions.categories.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </Select>
+          </Field>
+
+          <Field label="Shipbubble package size" hint="Select a box that can fit the product’s weight.">
+            <Select value={form.shipbubbleBoxSizeId} disabled={shipbubbleOptionsLoading} onChange={(e) => { const value = e.target.value; setForm((current) => ({ ...current, shipbubbleBoxSizeId: value })); setFormErr(""); }}>
+              <option value="">Not set</option>
+              {shipbubbleOptions.packageSizes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.lengthCm} × {item.widthCm} × {item.heightCm} cm · max {item.maxWeightKg} kg</option>)}
+            </Select>
+          </Field>
+          {shipbubbleOptionsLoading && <p className="text-xs text-ink-400 sm:col-span-2">Loading Shipbubble categories and package sizes…</p>}
+          {shipbubbleOptionsError && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 sm:col-span-2"><span>{shipbubbleOptionsError}</span><Button size="sm" variant="outline" onClick={loadShipbubbleShippingOptions}>Retry</Button></div>}
+          <p className="text-xs text-ink-400 sm:col-span-2">
+            Current Shipbubble selection: Category {shipbubbleOptions.categories.find((item) => String(item.id) === form.shipbubbleCategoryId)?.name || "Not set"} · Package {shipbubbleOptions.packageSizes.find((item) => String(item.id) === form.shipbubbleBoxSizeId)?.name || (form.shipbubbleBoxSizeId ? "reselect from catalog" : "Not set")}.
+          </p>
 
           <Field
             label={`Discount price (${currency}) - Optional`}
