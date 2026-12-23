@@ -814,7 +814,7 @@ export default function StoreView() {
     phone: "",
     instructions: "",
   });
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("flutterwave");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">("");
   const [checkingOut, setCheckingOut] = useState(false);
 
   const [result, setResult] = useState<{
@@ -901,13 +901,7 @@ export default function StoreView() {
       setDeliveryOptions(Array.isArray(res?.deliveryOptions) ? res.deliveryOptions : []);
       setDeliveryOptionId("");
 
-      if (methods.includes("flutterwave")) {
-        setPaymentMethod("flutterwave");
-      } else if (methods.includes("bank_transfer")) {
-        setPaymentMethod("bank_transfer");
-      } else {
-        setPaymentMethod("flutterwave");
-      }
+      setPaymentMethod(methods.includes("flutterwave") ? "flutterwave" : "");
     } finally {
       setLoading(false);
     }
@@ -1183,19 +1177,6 @@ export default function StoreView() {
    * Every hook must run unconditionally, on every render, in the
    * same order — so it lives here with the rest.
    */
-  useEffect(() => {
-    if (availablePaymentMethods.length === 0) return;
-    if (availablePaymentMethods.includes(paymentMethod)) return;
-
-    if (availablePaymentMethods.includes("flutterwave")) {
-      setPaymentMethod("flutterwave");
-      return;
-    }
-    if (availablePaymentMethods.includes("bank_transfer")) {
-      setPaymentMethod("bank_transfer");
-    }
-  }, [availablePaymentMethods, paymentMethod]);
-
   const accent: string = settings.accentColor || "#D9532A";
   const tpl = normalizeTemplate(settings.template);
   const t = TEMPLATE_TOKENS[tpl];
@@ -1375,8 +1356,8 @@ export default function StoreView() {
     if (availablePaymentMethods.length === 0) {
       return setErr("This store hasn't configured a payment method yet.");
     }
-    if (!availablePaymentMethods.includes(paymentMethod)) {
-      return setErr("That payment method isn't currently available for this store.");
+    if (!paymentMethod || !availablePaymentMethods.includes(paymentMethod)) {
+      return setErr("Please choose an available payment method.");
     }
 
     // When the store publishes fulfilment options, one must be chosen —
@@ -2895,6 +2876,11 @@ export default function StoreView() {
                       </p>
   
                       <div className="grid gap-2">
+                        {!flutterwaveAvailable && (
+                          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                            Online payment with Flutterwave is currently unavailable for this store. The seller can check their online payment setup.
+                          </p>
+                        )}
                         {visibleDeliveryOptions.map((option) => {
                           const active = deliveryOptionId === option.id;
                           const base = rawNum(option.baseFee);
@@ -3181,7 +3167,7 @@ export default function StoreView() {
 
                 <button
                   onClick={checkout}
-                  disabled={checkingOut || availablePaymentMethods.length === 0 || deliveryOptions.length === 0}
+                  disabled={checkingOut || !paymentMethod || deliveryOptions.length === 0}
                   className="sf-shine flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-[15px] font-extrabold text-white shadow-lg transition-all disabled:cursor-not-allowed disabled:opacity-60"
                   style={{
                     background: `linear-gradient(135deg, ${accent}, ${accent}DD)`,
@@ -3196,7 +3182,7 @@ export default function StoreView() {
                   ) : (
                     <>
                       <Icon name="shield" size={16} />
-                      {paymentMethod === "bank_transfer" ? "Place order" : "Pay securely with Flutterwave"}
+                      {paymentMethod === "bank_transfer" ? "Place bank transfer order" : paymentMethod === "flutterwave" ? "Pay securely with Flutterwave" : "Choose a payment method"}
                     </>
                   )}
                 </button>
